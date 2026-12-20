@@ -1,0 +1,187 @@
+package r03n.ztlink.zt;
+
+import com.mojang.logging.LogUtils;
+import com.zerotier.sockets.ZeroTierNative;
+import com.zerotier.sockets.ZeroTierNode;
+import org.slf4j.Logger;
+
+import java.net.InetAddress;
+import java.nio.file.Path;
+
+/**
+ * The one embedded ZeroTier node of this JVM (libzt is a process-wide singleton).
+ *
+ * <p>Started once, on a background thread, at client startup. Exposes a status snapshot for UI
+ * and for the connection hook. All libzt event callbacks arrive on a native thread: handlers here
+ * only record state and never throw.
+ */
+public final class ZtNode {
+    private static final Logger LOG = LogUtils.getLogger();
+    private static final ZtNode INSTANCE = new ZtNode();
+
+    public enum State {
+        /** Not started (yet), or no network configured. */
+        OFF,
+        /** Another game instance holds the shared identity. */
+        IDENTITY_IN_USE,
+        /** Native library missing/unsupported platform, or libzt failed to start. */
+        ERROR,
+        /** Node starting / not yet reachable by ZeroTier roots. */
+        STARTING,
+        /** Node online, joining the network / waiting for an address. */
+        JOINING,
+        /** Network transport ready and an IPv4 address is assigned. */
+        READY,
+        /** Network answered "access denied" (private network, not authorized yet). */
+        ACCESS_DENIED,
+        /** Network id does not exist. */
+        NOT_FOUND
+    }
+
+    private final ZeroTierNode node = new ZeroTierNode();
+    private volatile State state = State.OFF;
+    private volatile String detail = "";
+    private volatile long nodeId;
+    private volatile long networkId;
+    private volatile InetAddress address;
+    private boolean started;
+
+    private ZtNode() {}
+
+    public static ZtNode get() {
+        return INSTANCE;
+    }
+
+    public State state() { return state; }
+    public String detail() { return detail; }
+    public InetAddress address() { return address; }
+    public long networkId() { return networkId; }
+
+    /** 10-hex-digit node id, or empty before the node has started. */
+    public String nodeIdHex() {
+        long id = nodeId;
+        return id == 0 ? "" : String.format("%010x", id);
+    }
+
+    /**
+     * Start the node (first call only) and join {@code networkIdHex}. Blocks until the node is up
+     * or fails; joining continues asynchronously. Run off the render thread.
+     */
+    public synchronized void start(String networkIdHex) {
+        if (started) return;
+        started = true;
+        long nwid;
+        try {
+            nwid = parseNetworkId(networkIdHex);
+        } catch (IllegalArgumentException e) {
+            fail(State.ERROR, e.getMessage());
+            return;
+        }
+        Path identityDir = Platform.userDir().resolve("identity");
+        try {
+            if (!IdentityLock.tryAcquire(identityDir)) {
+                fail(State.IDENTITY_IN_USE, "another game instance is using the ZeroTier identity in " + identityDir);
+                return;
+            }
+        } catch (Exception e) {
+            fail(State.ERROR, "cannot lock " + identityDir + ": " + e);
+            return;
+        }
+
+        state = State.STARTING;
+        try {
+            node.initFromStorage(identityDir.toString());
+            node.initSetEventHandler(this::onEvent);
+            int rc = node.start();
+            if (rc != ZeroTierNative.ZTS_ERR_OK) {
+                fail(State.ERROR, "libzt start() returned " + rc);
+                return;
+            }
+        } catch (Throwable t) { // UnsatisfiedLinkError / UnsupportedOperationException from NativeLoader
+            LOG.error("ZTLink: could not start ZeroTier", t);
+            fail(State.ERROR, String.valueOf(t.getMessage()));
+            return;
+        }
+        Runtime.getRuntime().addShutdownHook(new Thread(this::shutdown, "ztlink-shutdown"));
+
+        while (!node.isOnline()) {
+            ZeroTierNative.zts_util_delay(50);
+        }
+        nodeId = node.getId();
+        LOG.info("ZTLink: node {} online", nodeIdHex());
+
+        if (nwid == 0) {
+            state = State.OFF;
+            detail = "no network configured";
+            return;
+        }
+        networkId = nwid;
+        state = State.JOINING;
+        LOG.info("ZTLink: joining network {}", String.format("%016x", nwid));
+        node.join(nwid);
+    }
+
+    private void onEvent(long id, int code) {
+        try {
+            if (code == ZeroTierNative.ZTS_EVENT_NODE_ONLINE) {
+                nodeId = node.getId();
+            } else if (code == ZeroTierNative.ZTS_EVENT_NODE_OFFLINE) {
+                if (state == State.READY || state == State.JOINING) detail = "node offline, reconnecting";
+            } else if (id == networkId && networkId != 0) {
+                if (code == ZeroTierNative.ZTS_EVENT_NETWORK_ACCESS_DENIED) {
+                    state = State.ACCESS_DENIED;
+                    detail = "not authorized on this network";
+                } else if (code == ZeroTierNative.ZTS_EVENT_NETWORK_NOT_FOUND) {
+                    state = State.NOT_FOUND;
+                    detail = "network not found";
+                } else if (code == ZeroTierNative.ZTS_EVENT_NETWORK_READY_IP4
+                        || code == ZeroTierNative.ZTS_EVENT_NETWORK_READY_IP4_IP6
+                        || code == ZeroTierNative.ZTS_EVENT_ADDR_ADDED_IP4
+                        || code == ZeroTierNative.ZTS_EVENT_NETWORK_OK) {
+                    refreshAddress();
+                } else if (code == ZeroTierNative.ZTS_EVENT_NETWORK_DOWN) {
+                    state = State.JOINING;
+                    address = null;
+                }
+            }
+        } catch (Throwable t) {
+            LOG.warn("ZTLink: event handler error (event {})", code, t);
+        }
+    }
+
+    private void refreshAddress() {
+        long nwid = networkId;
+        if (nwid == 0 || !node.isNetworkTransportReady(nwid)) return;
+        InetAddress ip = node.getIPv4Address(nwid);
+        if (ip == null) return;
+        if (!ip.equals(address)) LOG.info("ZTLink: network ready, address {}", ip.getHostAddress());
+        address = ip;
+        state = State.READY;
+        detail = "";
+    }
+
+    private void fail(State s, String why) {
+        state = s;
+        detail = why;
+        LOG.warn("ZTLink: {} ({})", s, why);
+    }
+
+    private void shutdown() {
+        try {
+            node.stop();
+            ZeroTierNative.zts_node_free();
+        } catch (Throwable ignored) {
+            // JVM is exiting
+        }
+    }
+
+    /** Parses a 16-hex-digit network id; blank means "no network" (0). */
+    public static long parseNetworkId(String hex) {
+        String s = hex == null ? "" : hex.trim();
+        if (s.isEmpty()) return 0;
+        if (!s.matches("[0-9a-fA-F]{16}")) {
+            throw new IllegalArgumentException("network id must be 16 hex digits, got '" + s + "'");
+        }
+        return Long.parseUnsignedLong(s, 16);
+    }
+}

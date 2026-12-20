@@ -1,0 +1,109 @@
+# ZTLink — design
+
+Client-only NeoForge 1.21.1 mod that embeds a ZeroTier node so players can reach a
+ZeroTier-hosted Minecraft server with nothing installed but the mod.
+Shipped only inside our modpack (not published). Mod id `ztlink`.
+
+## Decisions
+
+### ZeroTier embedding
+- Embed **libzt `main` @ a707ea6** (2024-11-07; ZeroTierOne core 1.12.0). Chosen over tag
+  1.8.10, which lacks ~100 later fixes (JNI type fixes, JVM-exit #242, event leak #244).
+  Do not move to a newer ZeroTierOne core: newer versions are under a different license.
+  libzt / ZT 1.12.0 were BSL 1.1 with change dates 2026-01-01 / 2025-01-01 → Apache 2.0.
+  License texts ship in the jar under `META-INF/licenses/`.
+- libzt is not on Maven and has no prebuilt Java natives. We **vendor its Java sources**
+  (`com.zerotier.sockets`, package name fixed by JNI symbols) and patch them:
+  - native loading: extract the per-OS/arch library from the jar and `System.load` it
+    (stock code uses `System.loadLibrary`, which can pick up a stray `zt.dll` on PATH);
+  - `ZeroTierInputStream.read` must not report EOF on `SO_RCVTIMEO` expiry;
+  - `ZeroTierOutputStream.write` must loop on partial writes;
+  - `ZeroTierInputStream.read()` must return 0..255 (stock returns signed bytes);
+  - `ZeroTierSocket.close()` must be idempotent (a second close could hit a reused fd).
+- Native C++ source pinned as the `ext/libzt` submodule, never edited in place:
+  `scripts/build-natives.sh` copies it and applies `patches/libzt-*.patch`.
+- Platforms: **windows-x64, macos-arm64, macos-x64, linux-x64**, built by a GitHub Actions
+  matrix (`.github/workflows/build.yml`). Windows needs the `sin_addr` patch (libzt #267);
+  the empty-JNI-stub problem from #277 is already fixed on `main`. Also patched for all
+  platforms: `zts_bsd_write_offset` applied the offset to the JNI handle instead of the bytes
+  (`patches/libzt-0002`), plus the non-blocking connect above (`patches/libzt-0003`). Windows links the MSVC
+  runtime statically; Linux links libstdc++ statically.
+- One node per JVM (libzt is a global singleton). `zts_node_free()` only at game shutdown.
+
+### Identity
+- Identity lives per user, shared across game instances:
+  `~/.ztlink/` (macOS/Linux), `%APPDATA%\ztlink` (Windows).
+  Reinstalling/updating the modpack keeps the same node id → same ZeroTier IP.
+- A lock file prevents two instances running the same identity; the second shows
+  "identity in use" and does not start ZeroTier.
+
+### Routing
+- libzt sockets are not `java.net.Socket` and have no NIO, so Netty can't use them.
+- A mixin on `Connection.connect(InetSocketAddress, boolean, Connection)` rewrites any
+  address inside the joined network's subnet to a per-connection local relay
+  (`127.0.0.1:<ephemeral>` ↔ `ZeroTierSocket`). Covers joins and server-list pings
+  (`connectToServer` calls the same method). Legacy ping (`pingLegacyServer`) is ignored.
+- **One I/O thread (`ztlink-io`) owns every ZeroTier socket**, non-blocking and polled
+  (50 µs → 1 ms idle backoff). Reason: libzt builds lwIP with `LWIP_NETCONN_FULLDUPLEX 0`, so
+  using one socket from two threads (read in one, write/shutdown in another) crashes inside
+  lwIP (seen in the spike: SIGSEGV in `netconn_recv_*`) and is the likely cause of libzt #266;
+  `zts_errno` is also a single global. Non-blocking calls also keep JNI critical sections
+  (which pause GC) short. Connects use a patched non-blocking `zts_ztlink_connect_nb`
+  (stock `zts_connect` can't do non-blocking and always sleeps ≥ 250 ms).
+- The handshake keeps the original host/port (don't touch `initiateServerboundPlayConnection`).
+- If the node isn't online / not on that network, fail immediately with a ZeroTier-specific
+  message instead of a 30 s timeout.
+- An installed ZeroTier One on the player's machine is ignored; ZTLink always uses its own node.
+
+### Config & UI
+- `config/ztlink.toml`, shipped in the modpack: `networkId`, `serverName`, `serverAddress`
+  (the server's static ZT IP:port). Missing file → no network (generic drop-in use).
+- On each launch, add the configured server to the **top** of the server list if no entry
+  has the same address; existing entries (and renames) are left alone.
+- Multiplayer screen gets a ZeroTier button → screen with node id (copy), status
+  (offline/connecting/online), assigned IP, editable network id (one network in v1).
+  Changing the network id leaves the old network and joins the new one immediately;
+  edits are saved back to `ztlink.toml`.
+- Node starts asynchronously at client startup.
+- `@Mod(dist = Dist.CLIENT)`: no-op on a dedicated server.
+
+## Server / network (operator setup)
+- Server host runs the regular ZeroTier One service; server gets a **static ZT IP**.
+- Network is **public** (no per-member approval, no bans possible).
+- Server reachable **only via ZeroTier**: no router port-forward, `server-ip` bound to the ZT IP.
+- `online-mode=false`. Access control is DiscordAuth (below), not ZeroTier.
+- Flow rules — drop spoofed source IPs, allow only MC TCP to/from the server
+  (verify syntax against https://docs.zerotier.com/rules before applying):
+
+  ```
+  drop not ethertype ipv4 and not ethertype arp or not chr ipauth;
+  accept ipdest <server-zt-ip>/32 and ipprotocol tcp and dport 25565;
+  accept ipsrc <server-zt-ip>/32 and ipprotocol tcp and sport 25565;
+  accept ethertype arp;
+  drop;
+  ```
+
+  With `chr ipauth` enforced, a client's ZT source IP is bound to its node identity.
+  Caveat: a reassigned IP's old ownership certificate can stay valid up to ~30 min.
+
+## Out of scope (separate project)
+- Port of the Paper plugin `discordAuth` (Discord link + IP-confirm) to a **server-only
+  NeoForge 1.21.1 mod**. It will see ZT IPs, which the rules above make trustworthy.
+
+## Milestones
+1. **Spike** — bare mod joins the network and relays a real game session plus concurrent
+   server-list pings on all four platforms. Gate: libzt #266 (multi-socket write hang).
+   Result (2026-12-20, macOS arm64 → test server): thread-per-direction relay crashed the
+   JVM; single I/O thread passed 32 concurrent connections × 50 status pings, 0 failures,
+   p50 6 ms. Still to do: real game session (bulk traffic) and the other three platforms.
+2. Connect mixin + config + server-list entry.
+3. ZeroTier screen + fail-fast errors.
+4. Operator docs: flow rules, static IP, ZT-only server.
+
+## Facts referenced
+- libzt Java API: `ZeroTierNode` (`initFromStorage`, `initSetEventHandler`, `start`,
+  `isOnline`, `join`, `isNetworkTransportReady`, `getIPv4Address`, `getId`, `leave`, `stop`),
+  `ZeroTierSocket(ip, port)` with `getInputStream/getOutputStream`.
+- MC 1.21.1 (Mojang names): `ServerList` (`load/save/add/get`), `ServerData(name, ip, Type)`,
+  `servers.dat` is uncompressed NBT in the game dir.
+- NeoForge 1.21.1 requires Java 21; ModDevGradle 2.0.x.

@@ -1,0 +1,18 @@
+diff --git a/src/bindings/java/JavaSockets.cxx b/src/bindings/java/JavaSockets.cxx
+index e37f702..27852d7 100644
+--- a/src/bindings/java/JavaSockets.cxx
++++ b/src/bindings/java/JavaSockets.cxx
+@@ -311,9 +311,10 @@ JNIEXPORT jint JNICALL Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1write_
+     jint offset,
+     jint len)
+ {
+-    void* data = env->GetPrimitiveArrayCritical(&(buf[offset]), NULL);   // PENDING: check?
+-    int retval = zts_bsd_write(fd, data, len);
+-    env->ReleasePrimitiveArrayCritical(buf, data, 0);
++    // ZTLink patch: offset must be applied to the array contents, not the jbyteArray handle.
++    char* data = (char*)env->GetPrimitiveArrayCritical(buf, NULL);
++    int retval = zts_bsd_write(fd, data + offset, len);
++    env->ReleasePrimitiveArrayCritical(buf, data, JNI_ABORT);
+     return retval > -1 ? retval : -(zts_errno);
+ }
+ 

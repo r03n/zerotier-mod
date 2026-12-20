@@ -1,0 +1,66 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  natives:
+    name: natives (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macos-arm64, os: macos-14 }
+          - { platform: macos-x64,   os: macos-14 }      # cross-built with CMAKE_OSX_ARCHITECTURES
+          - { platform: linux-x64,   os: ubuntu-22.04 }  # older glibc baseline
+          - { platform: windows-x64, os: windows-2022 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Build libzt
+        run: scripts/build-natives.sh ${{ matrix.platform }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: natives-${{ matrix.platform }}
+          path: natives/
+          if-no-files-found: error
+
+  mod:
+    needs: natives
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: natives-*
+          path: natives/
+          merge-multiple: true
+      - name: Check all natives are present
+        run: |
+          for f in macos-arm64/libzt.dylib macos-x64/libzt.dylib linux-x64/libzt.so windows-x64/zt.dll; do
+            test -s "natives/ztlink/natives/$f" || { echo "missing $f"; exit 1; }
+          done
+      - name: Build mod
+        run: ./gradlew build --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ztlink
+          path: build/libs/*.jar
+          if-no-files-found: error

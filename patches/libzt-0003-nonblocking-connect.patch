@@ -1,0 +1,39 @@
+diff --git a/src/bindings/java/JavaSockets.cxx b/src/bindings/java/JavaSockets.cxx
+index e37f702..0ac972d 100644
+--- a/src/bindings/java/JavaSockets.cxx
++++ b/src/bindings/java/JavaSockets.cxx
+@@ -1090,6 +1090,34 @@ Java_com_zerotier_sockets_ZeroTierNative_zts_1util_1delay(JNIEnv* jenv, jclass c
+     zts_util_delay(milliseconds);
+ }
+ 
++// ZTLink patch: single non-blocking connect() attempt. Returns 0 on success, or
++// -(zts_errno) (e.g. -EINPROGRESS, -EALREADY, -EISCONN, -ECONNREFUSED) read immediately
++// after the call. Call repeatedly until it returns 0 or -EISCONN.
++JNIEXPORT jint JNICALL Java_com_zerotier_sockets_ZeroTierNative_zts_1ztlink_1connect_1nb(
++    JNIEnv* jenv,
++    jclass clazz,
++    jint fd,
++    jstring ipstr,
++    jint port)
++{
++    if (! ipstr) {
++        return ZTS_ERR_ARG;
++    }
++    const char* utf_string = jenv->GetStringUTFChars(ipstr, NULL);
++    if (! utf_string) {
++        return ZTS_ERR_GENERAL;
++    }
++    struct zts_sockaddr_storage ss;
++    zts_socklen_t addrlen = sizeof(ss);
++    int err = zts_util_ipstr_to_saddr(utf_string, port, (struct zts_sockaddr*)&ss, &addrlen);
++    jenv->ReleaseStringUTFChars(ipstr, utf_string);
++    if (err != ZTS_ERR_OK) {
++        return ZTS_ERR_ARG;
++    }
++    int retval = zts_bsd_connect(fd, (struct zts_sockaddr*)&ss, addrlen);
++    return retval > -1 ? retval : -(zts_errno);
++}
++
+ #ifdef __cplusplus
+ }
+ #endif
