@@ -12,8 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: macos-arm64, os: macos-14 }
-          - { platform: macos-x64,   os: macos-14 }      # cross-built with CMAKE_OSX_ARCHITECTURES
+          - { platform: macos-arm64, os: macos-latest }
+          - { platform: macos-x64,   os: macos-latest }      # cross-built with CMAKE_OSX_ARCHITECTURES
           - { platform: linux-x64,   os: ubuntu-22.04 }  # older glibc baseline
           - { platform: windows-x64, os: windows-2022 }
     runs-on: ${{ matrix.os }}

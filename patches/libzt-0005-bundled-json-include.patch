@@ -1,0 +1,14 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 24b1d79..8898822 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -87,6 +87,9 @@ include_directories(${ZTO_SRC_DIR})
+ include_directories(${ZTO_SRC_DIR}/include)
+ include_directories(${ZTO_SRC_DIR}/node)
+ include_directories(${ZTO_SRC_DIR}/osdep)
++# ZTLink patch: bundled nlohmann/json (osdep/OSUtils.hpp); without this the build only
++# works where a system copy happens to be installed.
++include_directories(${ZTO_SRC_DIR}/ext)
+ # ZeroTier (ext)
+ #include_directories(${ZTO_SRC_DIR}/ext/miniupnpc)
+ include_directories(${ZTO_SRC_DIR}/ext/libnatpmp)
