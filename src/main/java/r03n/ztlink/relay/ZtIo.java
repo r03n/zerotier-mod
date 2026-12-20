@@ -26,10 +26,14 @@ import java.util.concurrent.locks.LockSupport;
  */
 public final class ZtIo {
     private static final Logger LOG = LogUtils.getLogger();
-    private static final int EAGAIN = 11;          // == EWOULDBLOCK in lwIP
-    private static final int EISCONN = 106;
-    private static final int EALREADY = 114;
-    private static final int EINPROGRESS = 115;
+    // lwIP reports errors with its own (Linux) numbers, except on Windows: libzt's lwipopts.h leaves
+    // LWIP_PROVIDE_ERRNO off under MSVC, so lwIP uses the MSVC <errno.h> numbers there instead.
+    private static final boolean MSVC = r03n.ztlink.zt.Platform.id().startsWith("windows");
+    private static final int EAGAIN = 11;                           // same on both
+    private static final int EWOULDBLOCK = MSVC ? 140 : 11;         // lwIP's non-blocking read/write
+    private static final int EISCONN = MSVC ? 113 : 106;
+    private static final int EALREADY = MSVC ? 103 : 114;
+    private static final int EINPROGRESS = MSVC ? 112 : 115;
     private static final int BUF = 32 * 1024;
     private static final long CONNECT_TIMEOUT_NS = TimeUnit.SECONDS.toNanos(15);
     private static final long MIN_IDLE_NS = TimeUnit.MICROSECONDS.toNanos(50);
@@ -37,6 +41,10 @@ public final class ZtIo {
     private static final AtomicInteger IDS = new AtomicInteger();
 
     private static volatile ZtIo instance;
+
+    private static boolean wouldBlock(int rc) {
+        return rc == -EAGAIN || rc == -EWOULDBLOCK;
+    }
 
     private final ConcurrentLinkedQueue<Pipe> incoming = new ConcurrentLinkedQueue<>();
     private final List<Pipe> pipes = new ArrayList<>();
@@ -175,7 +183,7 @@ public final class ZtIo {
                 } else if (n == 0) {
                     ztEof = true;
                     progress = true;
-                } else if (n != -EAGAIN) {
+                } else if (!wouldBlock(n)) {
                     throw new IOException("zerotier read errno " + -n);
                 }
             }
@@ -208,7 +216,7 @@ public final class ZtIo {
                 if (w > 0) {
                     up.position(up.position() + w);
                     progress = true;
-                } else if (w != -EAGAIN && w != 0) {
+                } else if (!wouldBlock(w) && w != 0) {
                     throw new IOException("zerotier write errno " + -w);
                 }
             }
@@ -232,7 +240,7 @@ public final class ZtIo {
                 LOG.debug("ZTLink relay #{}: connected to {}:{}", id, host, port);
                 return true;
             }
-            if (rc == -EINPROGRESS || rc == -EALREADY || rc == -EAGAIN) {
+            if (rc == -EINPROGRESS || rc == -EALREADY || wouldBlock(rc)) {
                 if (System.nanoTime() > connectDeadline) {
                     LOG.warn("ZTLink relay #{}: connect to {}:{} timed out", id, host, port);
                     closed = true;
