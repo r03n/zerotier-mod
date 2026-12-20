@@ -37,3 +37,18 @@ Spike only: in the multiplayer list, add a server at `127.0.0.1:25599`.
 
 If anything hangs: grab a thread dump (`jstack <pid>`) and note which `ztlink-relay-*`
 threads are blocked in `zts_bsd_write`/`zts_bsd_read`.
+
+# Milestone 2 — automatic routing + server entry
+
+Config: same `ztlink.toml`, but `debugRelayPort = 0`. Remove the `127.0.0.1:25599` entry.
+
+- [ ] On launch the multiplayer list has `serverName` → `serverAddress` at the **top**
+      (log: `added '<name>' (<address>) to the server list`).
+- [ ] Rename it, restart: it is not re-added (matched by address). Delete it, restart: it comes back.
+- [ ] The entry pings and joins directly; the F3 screen / server log show the player's
+      ZeroTier IP, and the login handshake host is the real ZT IP (not 127.0.0.1).
+- [ ] Log shows `network routes <subnet>` once ready; `~/.ztlink/routes-<nwid>.txt` exists.
+- [ ] Click the server within ~2 s of the title screen: connect waits, then succeeds.
+- [ ] Set `networkId` to a wrong-but-valid id, restart, join: fails after ≤ 15 s with a
+      "ZeroTier: …" message, not a generic timeout.
+- [ ] A non-ZeroTier server (e.g. a LAN or public address) still connects normally.

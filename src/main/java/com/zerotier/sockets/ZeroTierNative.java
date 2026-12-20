@@ -465,6 +465,8 @@ public class ZeroTierNative {
     public static native int zts_connect(int fd, String ipstr, int port, int timeout_ms);
     /** ZTLink patch: one non-blocking connect() attempt; 0 or -(zts_errno). Needs patched natives. */
     public static native int zts_ztlink_connect_nb(int fd, String ipstr, int port);
+    /** ZTLink patch: managed routes as "target/bits@via" joined by ','; null if not running. */
+    public static native String zts_ztlink_routes(long net_id);
     public static native int zts_bind(int fd, String ipstr, int port);
     // public static native int zts_accept(int fd, String remote_addr, int len, int* port);
     public static native int zts_set_no_delay(int fd, int enabled);

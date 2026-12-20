@@ -8,6 +8,9 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Localhost TCP listener (which Minecraft's Netty can connect to) whose connections are bridged
@@ -15,6 +18,13 @@ import java.nio.channels.SocketChannel;
  */
 public final class Relay implements AutoCloseable {
     private static final Logger LOG = LogUtils.getLogger();
+    /** A one-shot listener nobody connects to (e.g. Netty gave up) is closed after this. */
+    private static final long ONE_SHOT_TIMEOUT_S = 30;
+    private static final ScheduledExecutorService TIMER = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "ztlink-relay-timer");
+        t.setDaemon(true);
+        return t;
+    });
 
     private final ServerSocketChannel server;
     private final String targetHost;
@@ -39,6 +49,7 @@ public final class Relay implements AutoCloseable {
         Thread t = new Thread(relay::acceptLoop, "ztlink-relay-accept-" + relay.localPort());
         t.setDaemon(true);
         t.start();
+        if (oneShot) TIMER.schedule(relay::close, ONE_SHOT_TIMEOUT_S, TimeUnit.SECONDS);
         return relay;
     }
 

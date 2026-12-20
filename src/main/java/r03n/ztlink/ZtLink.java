@@ -1,6 +1,7 @@
 package r03n.ztlink;
 
 import com.mojang.logging.LogUtils;
+import net.minecraft.client.Minecraft;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -24,28 +25,33 @@ public final class ZtLink {
 
     private void onClientSetup(FMLClientSetupEvent event) {
         String networkId = ZtConfig.NETWORK_ID.get();
-        String serverAddress = ZtConfig.SERVER_ADDRESS.get();
         int debugPort = ZtConfig.DEBUG_RELAY_PORT.get();
+
+        event.enqueueWork(() -> {
+            try {
+                ServerListSeeder.ensureEntry(Minecraft.getInstance());
+            } catch (Exception e) {
+                LOG.warn("ZTLink: could not update the server list", e);
+            }
+        });
 
         Thread t = new Thread(() -> {
             ZtNode.get().start(networkId);
-            if (debugPort > 0) startDebugRelay(debugPort, serverAddress);
+            if (debugPort > 0) startDebugRelay(debugPort);
         }, "ztlink-start");
         t.setDaemon(true);
         t.start();
     }
 
-    private static void startDebugRelay(int port, String serverAddress) {
-        int colon = serverAddress.lastIndexOf(':');
-        String host = colon < 0 ? serverAddress : serverAddress.substring(0, colon);
-        int targetPort = colon < 0 ? 25565 : Integer.parseInt(serverAddress.substring(colon + 1));
+    private static void startDebugRelay(int port) {
+        String host = ZtConfig.serverHost();
         if (host.isBlank()) {
             LOG.warn("ZTLink: debugRelayPort set but serverAddress is blank");
             return;
         }
         try {
-            Relay.start(port, host, targetPort, false);
-            LOG.info("ZTLink: debug relay 127.0.0.1:{} -> {}:{} (ZeroTier)", port, host, targetPort);
+            Relay.start(port, host, ZtConfig.serverPort(), false);
+            LOG.info("ZTLink: debug relay 127.0.0.1:{} -> {}:{} (ZeroTier)", port, host, ZtConfig.serverPort());
         } catch (Exception e) {
             LOG.error("ZTLink: debug relay failed to start", e);
         }

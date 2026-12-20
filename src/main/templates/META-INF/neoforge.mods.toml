@@ -11,6 +11,9 @@ Join a ZeroTier network from inside Minecraft — no ZeroTier install needed.
 Unofficial; not affiliated with ZeroTier, Inc.
 '''
 
+[[mixins]]
+config="${mod_id}.mixins.json"
+
 [[dependencies.${mod_id}]]
     modId="neoforge"
     type="required"

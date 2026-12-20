@@ -96,7 +96,11 @@ Shipped only inside our modpack (not published). Mod id `ztlink`.
    Result (2026-12-20, macOS arm64 → test server): thread-per-direction relay crashed the
    JVM; single I/O thread passed 32 concurrent connections × 50 status pings, 0 failures,
    p50 6 ms. Still to do: real game session (bulk traffic) and the other three platforms.
-2. Connect mixin + config + server-list entry.
+2. Connect mixin + config + server-list entry. Subnets come from the network's on-link
+   managed routes (patched `zts_ztlink_routes`, `patches/libzt-0004`), cached in
+   `~/.ztlink/routes-<nwid>.txt`; the configured server host always counts as ZeroTier.
+   A connect while the node is starting/joining waits ≤ 15 s, then fails with a ZeroTier
+   message. Each routed connection gets a one-shot ephemeral relay (closed after 30 s unused).
 3. ZeroTier screen + fail-fast errors.
 4. Operator docs: flow rules, static IP, ZT-only server.
 

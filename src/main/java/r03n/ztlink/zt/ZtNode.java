@@ -6,7 +6,11 @@ import com.zerotier.sockets.ZeroTierNode;
 import org.slf4j.Logger;
 
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The one embedded ZeroTier node of this JVM (libzt is a process-wide singleton).
@@ -44,7 +48,10 @@ public final class ZtNode {
     private volatile long nodeId;
     private volatile long networkId;
     private volatile InetAddress address;
-    private boolean started;
+    /** On-link IPv4 subnets of the joined network (last known, also cached on disk). */
+    private volatile List<Subnet> subnets = List.of();
+    private volatile boolean routesDirty = true;
+    private volatile boolean started;
 
     private ZtNode() {}
 
@@ -56,6 +63,55 @@ public final class ZtNode {
     public String detail() { return detail; }
     public InetAddress address() { return address; }
     public long networkId() { return networkId; }
+
+    /** Whether {@code ip} is on the configured ZeroTier network (by its last known routes). */
+    public boolean isOnNetwork(InetAddress ip) {
+        if (networkId == 0) return false;
+        if (state == State.READY && routesDirty) refreshRoutes();
+        for (Subnet s : subnets) {
+            if (s.contains(ip)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Wait up to {@code timeoutMs} while the node is still starting or joining.
+     * @return true if the network is ready.
+     */
+    public boolean awaitReady(long timeoutMs) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (System.nanoTime() < deadline) {
+            State s = state;
+            if (s == State.READY) return true;
+            if (s != State.STARTING && s != State.JOINING && !(s == State.OFF && !started)) return false;
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return state == State.READY;
+    }
+
+    /** Human-readable reason the network can't be used right now. */
+    public String unavailableReason() {
+        String id = nodeIdHex();
+        return switch (state) {
+            case READY -> "ZeroTier is ready";
+            case OFF -> networkId == 0 ? "ZeroTier: no network configured" : "ZeroTier: not started";
+            case STARTING -> "ZeroTier: still starting (can't reach ZeroTier's servers yet)";
+            case JOINING -> "ZeroTier: still joining network " + networkHex() + " (node " + id + ")";
+            case ACCESS_DENIED -> "ZeroTier: node " + id + " is not authorized on network " + networkHex();
+            case NOT_FOUND -> "ZeroTier: network " + networkHex() + " does not exist";
+            case IDENTITY_IN_USE -> "ZeroTier: another Minecraft instance is already using ZeroTier";
+            case ERROR -> "ZeroTier failed to start: " + detail;
+        };
+    }
+
+    public String networkHex() {
+        return String.format("%016x", networkId);
+    }
 
     /** 10-hex-digit node id, or empty before the node has started. */
     public String nodeIdHex() {
@@ -76,6 +132,10 @@ public final class ZtNode {
         } catch (IllegalArgumentException e) {
             fail(State.ERROR, e.getMessage());
             return;
+        }
+        if (nwid != 0) {
+            networkId = nwid;
+            loadCachedRoutes();
         }
         Path identityDir = Platform.userDir().resolve("identity");
         try {
@@ -115,7 +175,6 @@ public final class ZtNode {
             detail = "no network configured";
             return;
         }
-        networkId = nwid;
         state = State.JOINING;
         LOG.info("ZTLink: joining network {}", String.format("%016x", nwid));
         node.join(nwid);
@@ -139,6 +198,9 @@ public final class ZtNode {
                         || code == ZeroTierNative.ZTS_EVENT_ADDR_ADDED_IP4
                         || code == ZeroTierNative.ZTS_EVENT_NETWORK_OK) {
                     refreshAddress();
+                } else if (code == ZeroTierNative.ZTS_EVENT_NETWORK_UPDATE) {
+                    routesDirty = true;
+                    refreshAddress();
                 } else if (code == ZeroTierNative.ZTS_EVENT_NETWORK_DOWN) {
                     state = State.JOINING;
                     address = null;
@@ -156,8 +218,44 @@ public final class ZtNode {
         if (ip == null) return;
         if (!ip.equals(address)) LOG.info("ZTLink: network ready, address {}", ip.getHostAddress());
         address = ip;
+        routesDirty = true;
         state = State.READY;
         detail = "";
+    }
+
+    private synchronized void refreshRoutes() {
+        if (!routesDirty || networkId == 0) return;
+        String raw;
+        try {
+            raw = ZeroTierNative.zts_ztlink_routes(networkId);
+        } catch (Throwable t) {
+            LOG.warn("ZTLink: route query failed", t);
+            return;
+        }
+        if (raw == null) return;
+        List<Subnet> fresh = List.copyOf(Subnet.parseList(raw));
+        routesDirty = false;
+        if (fresh.isEmpty() || fresh.equals(subnets)) return;
+        subnets = fresh;
+        LOG.info("ZTLink: network routes {}", Subnet.formatList(fresh));
+        try {
+            Files.writeString(routesCacheFile(), Subnet.formatList(fresh), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            LOG.debug("ZTLink: could not cache routes", e);
+        }
+    }
+
+    private void loadCachedRoutes() {
+        try {
+            Path f = routesCacheFile();
+            if (Files.exists(f)) subnets = List.copyOf(Subnet.parseList(Files.readString(f, StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            LOG.debug("ZTLink: could not read cached routes", e);
+        }
+    }
+
+    private Path routesCacheFile() {
+        return Platform.userDir().resolve("routes-" + networkHex() + ".txt");
     }
 
     private void fail(State s, String why) {

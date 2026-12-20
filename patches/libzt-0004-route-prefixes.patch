@@ -1,0 +1,65 @@
+diff --git a/src/NodeService.cpp b/src/NodeService.cpp
+index 036f406..246def0 100644
+--- a/src/NodeService.cpp
++++ b/src/NodeService.cpp
+@@ -1336,6 +1336,15 @@ int NodeService::getRouteAtIdx(
+         struct sockaddr_in6* in6 = (struct sockaddr_in6*)sa;
+         inet_ntop(AF_INET6, &(in6->sin6_addr), target, ZTS_INET6_ADDRSTRLEN);
+     }
++    // ZTLink patch: append the prefix length. ZeroTier keeps a route target's netmask bits
++    // in the port field (InetAddress::netmaskBits()).
++    if (sa->sa_family == AF_INET || sa->sa_family == AF_INET6) {
++        unsigned int bits = ntohs(((struct sockaddr_in*)sa)->sin_port);
++        size_t used = strlen(target);
++        if (used + 5 < len) {
++            snprintf(target + used, len - used, "/%u", bits);
++        }
++    }
+     // via
+     struct sockaddr* sa_via = (struct sockaddr*)&(netState.config.routes[idx].via);
+     if (sa_via->sa_family == AF_INET) {
+diff --git a/src/bindings/java/JavaSockets.cxx b/src/bindings/java/JavaSockets.cxx
+index e37f702..0b67af6 100644
+--- a/src/bindings/java/JavaSockets.cxx
++++ b/src/bindings/java/JavaSockets.cxx
+@@ -1090,6 +1090,40 @@ Java_com_zerotier_sockets_ZeroTierNative_zts_1util_1delay(JNIEnv* jenv, jclass c
+     zts_util_delay(milliseconds);
+ }
+ 
++// ZTLink patch: all managed routes of a network as "target/bits@via" joined by ','.
++// via is 0.0.0.0 (or ::) for routes that are directly on the ZeroTier network.
++JNIEXPORT jstring JNICALL
++Java_com_zerotier_sockets_ZeroTierNative_zts_1ztlink_1routes(JNIEnv* jenv, jclass clazz, jlong net_id)
++{
++    char out[4096];
++    out[0] = 0;
++    if (zts_core_lock_obtain() != ZTS_ERR_OK) {
++        return NULL;
++    }
++    int count = zts_core_query_route_count(net_id);
++    for (int i = 0; i < count; i++) {
++        char target[ZTS_INET6_ADDRSTRLEN + 8];
++        char via[ZTS_INET6_ADDRSTRLEN + 8];
++        uint16_t flags = 0;
++        uint16_t metric = 0;
++        if (zts_core_query_route(net_id, i, target, via, sizeof(target), &flags, &metric) != ZTS_ERR_OK) {
++            continue;
++        }
++        size_t need = strlen(out) + strlen(target) + strlen(via) + 3;
++        if (need >= sizeof(out)) {
++            break;
++        }
++        if (out[0]) {
++            strcat(out, ",");
++        }
++        strcat(out, target);
++        strcat(out, "@");
++        strcat(out, via);
++    }
++    zts_core_lock_release();
++    return jenv->NewStringUTF(out);
++}
++
+ #ifdef __cplusplus
+ }
+ #endif
