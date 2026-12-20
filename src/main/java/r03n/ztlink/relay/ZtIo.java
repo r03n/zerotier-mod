@@ -8,11 +8,13 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.concurrent.locks.LockSupport;
 
 /**
@@ -48,6 +50,8 @@ public final class ZtIo {
 
     private final ConcurrentLinkedQueue<Pipe> incoming = new ConcurrentLinkedQueue<>();
     private final List<Pipe> pipes = new ArrayList<>();
+    private final ConcurrentLinkedQueue<Datagram> incomingDatagrams = new ConcurrentLinkedQueue<>();
+    private final List<Datagram> datagrams = new ArrayList<>();
     private final Thread thread;
 
     private ZtIo() {
@@ -79,6 +83,17 @@ public final class ZtIo {
         LockSupport.unpark(thread);
     }
 
+    /**
+     * Open a UDP socket over ZeroTier "connected" to {@code host:port} (any thread may call this).
+     * Received datagrams are passed to {@code onReceive} on the I/O thread; it must not block.
+     */
+    public Datagram openDatagram(String host, int port, Consumer<byte[]> onReceive) {
+        Datagram d = new Datagram(IDS.incrementAndGet(), host, port, onReceive);
+        incomingDatagrams.add(d);
+        LockSupport.unpark(thread);
+        return d;
+    }
+
     private void loop() {
         long idle = MIN_IDLE_NS;
         while (true) {
@@ -88,6 +103,23 @@ public final class ZtIo {
                     if (p.open()) pipes.add(p);
                 }
                 boolean progress = false;
+                Datagram d;
+                while ((d = incomingDatagrams.poll()) != null) {
+                    if (d.open()) datagrams.add(d);
+                }
+                for (Iterator<Datagram> it = datagrams.iterator(); it.hasNext(); ) {
+                    Datagram dg = it.next();
+                    try {
+                        progress |= dg.step();
+                    } catch (Exception e) {
+                        LOG.warn("ZTLink udp #{}: {}", dg.id, e.toString());
+                        dg.closed = true;
+                    }
+                    if (dg.closed) {
+                        dg.release();
+                        it.remove();
+                    }
+                }
                 for (Iterator<Pipe> it = pipes.iterator(); it.hasNext(); ) {
                     Pipe pipe = it.next();
                     try {
@@ -109,12 +141,107 @@ public final class ZtIo {
                 if (progress) {
                     idle = MIN_IDLE_NS;
                 } else {
-                    LockSupport.parkNanos(pipes.isEmpty() ? TimeUnit.SECONDS.toNanos(1) : idle);
+                    LockSupport.parkNanos(pipes.isEmpty() && datagrams.isEmpty() ? TimeUnit.SECONDS.toNanos(1) : idle);
                     idle = Math.min(idle * 2, MAX_IDLE_NS);
                 }
             } catch (Throwable t) {
                 LOG.error("ZTLink I/O loop error", t);
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+            }
+        }
+    }
+
+    /**
+     * One UDP socket over ZeroTier with a fixed peer. {@link #send} and {@link #close} may be called
+     * from any thread; every libzt call happens on the I/O thread.
+     */
+    public final class Datagram {
+        private static final int MAX_QUEUED = 256;
+        final int id;
+        final String host;
+        final int port;
+        private final Consumer<byte[]> onReceive;
+        private final ConcurrentLinkedQueue<byte[]> out = new ConcurrentLinkedQueue<>();
+        private final AtomicInteger queued = new AtomicInteger();
+        private final byte[] recvBuf = new byte[65536];
+        private int fd = -1;
+        volatile boolean closed;
+
+        Datagram(int id, String host, int port, Consumer<byte[]> onReceive) {
+            this.id = id;
+            this.host = host;
+            this.port = port;
+            this.onReceive = onReceive;
+        }
+
+        /** Queue one datagram. Drops it if the queue is full: voice data is useless once late. */
+        public void send(byte[] data) {
+            if (closed) return;
+            if (queued.incrementAndGet() > MAX_QUEUED) {
+                queued.decrementAndGet();
+                return;
+            }
+            out.add(data);
+            LockSupport.unpark(thread);
+        }
+
+        public void close() {
+            closed = true;
+            LockSupport.unpark(thread);
+        }
+
+        public boolean isClosed() {
+            return closed;
+        }
+
+        boolean open() {
+            if (closed) return false;
+            fd = ZeroTierNative.zts_bsd_socket(ZeroTierNative.ZTS_AF_INET, ZeroTierNative.ZTS_SOCK_DGRAM, 0);
+            if (fd < 0) {
+                LOG.warn("ZTLink udp #{}: socket() failed: {}", id, fd);
+                closed = true;
+                return false;
+            }
+            ZeroTierNative.zts_set_blocking(fd, 0);
+            // UDP connect only records the peer (no handshake), so it completes immediately.
+            int rc = ZeroTierNative.zts_ztlink_connect_nb(fd, host, port);
+            if (rc < 0) {
+                LOG.warn("ZTLink udp #{}: connect to {}:{} failed, errno {}", id, host, port, -rc);
+                release();
+                closed = true;
+                return false;
+            }
+            LOG.debug("ZTLink udp #{}: open to {}:{}", id, host, port);
+            return true;
+        }
+
+        boolean step() {
+            boolean progress = false;
+            byte[] pkt;
+            while ((pkt = out.peek()) != null) {
+                int w = ZeroTierNative.zts_bsd_write_offset(fd, pkt, 0, pkt.length);
+                if (w < 0 && wouldBlock(w)) break; // lwIP is out of buffers: retry next round
+                out.poll();
+                queued.decrementAndGet();
+                if (w < 0) LOG.debug("ZTLink udp #{}: send dropped, errno {}", id, -w);
+                progress = true;
+            }
+            while (true) {
+                int n = ZeroTierNative.zts_bsd_read_offset(fd, recvBuf, 0, recvBuf.length);
+                if (n < 0) {
+                    if (!wouldBlock(n)) LOG.debug("ZTLink udp #{}: receive errno {}", id, -n);
+                    break;
+                }
+                onReceive.accept(Arrays.copyOf(recvBuf, n));
+                progress = true;
+            }
+            return progress;
+        }
+
+        void release() {
+            if (fd >= 0) {
+                ZeroTierNative.zts_bsd_close(fd);
+                fd = -1;
             }
         }
     }

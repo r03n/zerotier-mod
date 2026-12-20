@@ -79,3 +79,12 @@ idea {
         downloadJavadoc = true
     }
 }
+
+repositories {
+    // Simple Voice Chat API, compile-only: ZTLink's voice plugin is loaded only when that mod is installed.
+    maven { url = 'https://maven.maxhenkel.de/repository/public' }
+}
+
+dependencies {
+    compileOnly 'de.maxhenkel.voicechat:voicechat-api:2.5.0'
+}

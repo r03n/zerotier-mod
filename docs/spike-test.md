@@ -52,3 +52,12 @@ Config: same `ztlink.toml`, but `debugRelayPort = 0`. Remove the `127.0.0.1:2559
 - [ ] Set `networkId` to a wrong-but-valid id, restart, join: fails after ≤ 15 s with a
       "ZeroTier: …" message, not a generic timeout.
 - [ ] A non-ZeroTier server (e.g. a LAN or public address) still connects normally.
+
+## Simple Voice Chat over ZeroTier
+
+Needs Simple Voice Chat on the server and the client, `voice_host` empty in the server's
+`voicechat-server.properties`, and UDP 24454 allowed by the network's flow rules.
+
+- [ ] Join the server. The log shows `ZTLink: voice chat goes over ZeroTier to <server ZT IP>`.
+- [ ] The voice chat icon doesn't show the "disconnected" marker; a second player hears you.
+- [ ] Joining a non-ZeroTier server with voice chat still works (no ZTLink voice line logged).

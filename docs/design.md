@@ -72,19 +72,30 @@ Shipped only inside our modpack (not published). Mod id `ztlink`.
 - Network is **public** (no per-member approval, no bans possible).
 - Server reachable **only via ZeroTier**: no router port-forward, `server-ip` bound to the ZT IP.
 - `online-mode=false`. Access control is DiscordAuth (below), not ZeroTier.
-- Flow rules — drop spoofed source IPs, allow only MC TCP to/from the server
+- Flow rules — drop spoofed source IPs, allow only MC TCP (and Simple Voice Chat UDP, if used)
+  to/from the server
   (verify syntax against https://docs.zerotier.com/rules before applying):
 
   ```
   drop not ethertype ipv4 and not ethertype arp or not chr ipauth;
   accept ipdest <server-zt-ip>/32 and ipprotocol tcp and dport 25565;
   accept ipsrc <server-zt-ip>/32 and ipprotocol tcp and sport 25565;
+  accept ipdest <server-zt-ip>/32 and ipprotocol udp and dport 24454;
+  accept ipsrc <server-zt-ip>/32 and ipprotocol udp and sport 24454;
   accept ethertype arp;
   drop;
   ```
 
   With `chr ipauth` enforced, a client's ZT source IP is bound to its node identity.
   Caveat: a reassigned IP's old ownership certificate can stay valid up to ~30 min.
+
+## Simple Voice Chat
+Voice chat sends UDP to the game connection's host, which for a ZeroTier server is the
+localhost relay. ZTLink registers an SVC plugin (`compat/voicechat`, loaded by SVC only when it is
+installed; the API is compile-only) that hands SVC a client socket for such connections. It sends
+the datagrams over libzt UDP sockets, run on the same `ztlink-io` thread, to the real server IP
+on the port SVC asked for. Server side: leave SVC's `voice_host` empty (or set it to the server's
+ZT IP) and allow UDP 24454 in the flow rules.
 
 ## Out of scope (separate project)
 - Port of the Paper plugin `discordAuth` (Discord link + IP-confirm) to a **server-only
