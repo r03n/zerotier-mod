@@ -72,6 +72,11 @@ Shipped only inside our modpack (not published). Mod id `ztlink`.
   (offline/connecting/online), assigned IP, editable network id (one network in v1).
   Changing the network id leaves the old network and joins the new one immediately;
   edits are saved back to `ztlink.toml`.
+- Mods list → ZTLink → Config has a Windows Firewall toggle for the running Java program (normally
+  `javaw.exe`). On: a UAC prompt, then an elevated PowerShell adds an inbound UDP allow rule for that
+  exe (all profiles) and deletes inbound UDP block rules for it, which Windows leaves behind when its
+  own prompt is dismissed and which would win over the allow rule. Off: removes only ZTLink's rule.
+  The state shown is read from the firewall rules in the registry, never stored in the config.
 - Node starts asynchronously at client startup.
 - `@Mod(dist = Dist.CLIENT)`: no-op on a dedicated server.
 

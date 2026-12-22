@@ -8,6 +8,7 @@ import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 import org.slf4j.Logger;
 import r03n.ztlink.relay.Relay;
 import r03n.ztlink.zt.ZtNode;
@@ -20,6 +21,7 @@ public final class ZtLink {
 
     public ZtLink(IEventBus modBus, ModContainer container) {
         container.registerConfig(ModConfig.Type.CLIENT, ZtConfig.SPEC, "ztlink.toml");
+        container.registerExtensionPoint(IConfigScreenFactory.class, (c, modList) -> new ZtLinkScreen(modList));
         modBus.addListener(this::onClientSetup);
     }
 

@@ -31,10 +31,13 @@ public final class Platform {
         return "libzt.so";
     }
 
+    public static boolean isWindows() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    }
+
     /** Per-user ZTLink directory, shared by all game instances. */
     public static Path userDir() {
-        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-        if (os.contains("win")) {
+        if (isWindows()) {
             String appData = System.getenv("APPDATA");
             if (appData != null && !appData.isBlank()) return Path.of(appData, "ztlink");
         }
