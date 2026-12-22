@@ -52,6 +52,8 @@ public final class ZtNode {
     private volatile List<Subnet> subnets = List.of();
     private volatile boolean routesDirty = true;
     private volatile boolean started;
+    /** Only touched by libzt's event thread; avoids repeating offline/online lines. */
+    private boolean nodeOffline;
 
     private ZtNode() {}
 
@@ -184,8 +186,21 @@ public final class ZtNode {
         try {
             if (code == ZeroTierNative.ZTS_EVENT_NODE_ONLINE) {
                 nodeId = node.getId();
+                if (nodeOffline) {
+                    nodeOffline = false;
+                    LOG.info("ZTLink: node back online");
+                }
             } else if (code == ZeroTierNative.ZTS_EVENT_NODE_OFFLINE) {
                 if (state == State.READY || state == State.JOINING) detail = "node offline, reconnecting";
+                if (!nodeOffline) {
+                    nodeOffline = true;
+                    LOG.warn("ZTLink: node offline (lost contact with ZeroTier's root servers)");
+                }
+            } else if (code >= ZeroTierNative.ZTS_EVENT_PEER_DIRECT && code <= ZeroTierNative.ZTS_EVENT_PEER_PATH_DEAD) {
+                logPeerEvent(id, code);
+            } else if (code == ZeroTierNative.ZTS_EVENT_ADDR_REMOVED_IP4) {
+                // Address events carry no network id (libzt passes 0).
+                LOG.warn("ZTLink: an IPv4 address was removed from this node");
             } else if (id == networkId && networkId != 0) {
                 if (code == ZeroTierNative.ZTS_EVENT_NETWORK_ACCESS_DENIED) {
                     state = State.ACCESS_DENIED;
@@ -202,12 +217,33 @@ public final class ZtNode {
                     routesDirty = true;
                     refreshAddress();
                 } else if (code == ZeroTierNative.ZTS_EVENT_NETWORK_DOWN) {
+                    LOG.warn("ZTLink: network {} went down", networkHex());
                     state = State.JOINING;
                     address = null;
                 }
             }
         } catch (Throwable t) {
             LOG.warn("ZTLink: event handler error (event {})", code, t);
+        }
+    }
+
+    /**
+     * Peer path changes, which libzt reports only on change (the root servers show up too).
+     * "relayed" means no direct UDP path: traffic to that node goes through ZeroTier's roots,
+     * which is slower and lossier, and the usual cause of game connections stalling.
+     */
+    private void logPeerEvent(long peerId, int code) {
+        String peer = String.format("%010x", peerId);
+        if (code == ZeroTierNative.ZTS_EVENT_PEER_DIRECT) {
+            LOG.info("ZTLink: peer {}: direct path", peer);
+        } else if (code == ZeroTierNative.ZTS_EVENT_PEER_RELAY) {
+            LOG.warn("ZTLink: peer {}: no direct path, traffic is relayed through ZeroTier's root servers", peer);
+        } else if (code == ZeroTierNative.ZTS_EVENT_PEER_UNREACHABLE) {
+            LOG.warn("ZTLink: peer {}: unreachable", peer);
+        } else if (code == ZeroTierNative.ZTS_EVENT_PEER_PATH_DISCOVERED) {
+            LOG.info("ZTLink: peer {}: new path found", peer);
+        } else if (code == ZeroTierNative.ZTS_EVENT_PEER_PATH_DEAD) {
+            LOG.info("ZTLink: peer {}: a path died", peer);
         }
     }
 

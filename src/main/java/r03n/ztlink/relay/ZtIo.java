@@ -3,6 +3,7 @@ package r03n.ztlink.relay;
 import com.mojang.logging.LogUtils;
 import com.zerotier.sockets.ZeroTierNative;
 import org.slf4j.Logger;
+import org.slf4j.event.Level;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -11,11 +12,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.concurrent.locks.LockSupport;
+
+import static r03n.ztlink.relay.Errno.wouldBlock;
 
 /**
  * The single thread that performs every libzt socket call.
@@ -28,25 +32,25 @@ import java.util.concurrent.locks.LockSupport;
  */
 public final class ZtIo {
     private static final Logger LOG = LogUtils.getLogger();
-    // lwIP reports errors with its own (Linux) numbers, except on Windows: libzt's lwipopts.h leaves
-    // LWIP_PROVIDE_ERRNO off under MSVC, so lwIP uses the MSVC <errno.h> numbers there instead.
-    private static final boolean MSVC = r03n.ztlink.zt.Platform.id().startsWith("windows");
-    private static final int EAGAIN = 11;                           // same on both
-    private static final int EWOULDBLOCK = MSVC ? 140 : 11;         // lwIP's non-blocking read/write
-    private static final int EISCONN = MSVC ? 113 : 106;
-    private static final int EALREADY = MSVC ? 103 : 114;
-    private static final int EINPROGRESS = MSVC ? 112 : 115;
     private static final int BUF = 32 * 1024;
     private static final long CONNECT_TIMEOUT_NS = TimeUnit.SECONDS.toNanos(15);
     private static final long MIN_IDLE_NS = TimeUnit.MICROSECONDS.toNanos(50);
     private static final long MAX_IDLE_NS = TimeUnit.MILLISECONDS.toNanos(1);
+    /**
+     * A game connection gets data from the server at least every second (time updates) once in
+     * play, and keep-alives every 15 s before that: a longer silence means the path is losing
+     * packets or the server is stalled. Logged so outages line up with ZeroTier's path events.
+     */
+    private static final long STALL_WARN_NS = TimeUnit.SECONDS.toNanos(10);
+    /** After one side ends, how long the other may stay open before the relay closes both. */
+    private static final long HALF_CLOSE_LIMIT_NS = TimeUnit.SECONDS.toNanos(30);
+    /** Connections at least this long are logged at INFO when they end (status pings are shorter). */
+    private static final long LOG_SESSION_NS = TimeUnit.SECONDS.toNanos(10);
+    /** One round of the loop taking this long means a libzt call blocked (or the JVM paused). */
+    private static final long SLOW_ROUND_NS = TimeUnit.SECONDS.toNanos(1);
     private static final AtomicInteger IDS = new AtomicInteger();
 
     private static volatile ZtIo instance;
-
-    private static boolean wouldBlock(int rc) {
-        return rc == -EAGAIN || rc == -EWOULDBLOCK;
-    }
 
     private final ConcurrentLinkedQueue<Pipe> incoming = new ConcurrentLinkedQueue<>();
     private final List<Pipe> pipes = new ArrayList<>();
@@ -98,6 +102,7 @@ public final class ZtIo {
         long idle = MIN_IDLE_NS;
         while (true) {
             try {
+                long roundStart = System.nanoTime();
                 Pipe p;
                 while ((p = incoming.poll()) != null) {
                     if (p.open()) pipes.add(p);
@@ -120,23 +125,28 @@ public final class ZtIo {
                         it.remove();
                     }
                 }
+                long now = System.nanoTime();
                 for (Iterator<Pipe> it = pipes.iterator(); it.hasNext(); ) {
                     Pipe pipe = it.next();
                     try {
-                        progress |= pipe.step();
+                        progress |= pipe.step(now);
+                    } catch (ZeroTierIOException e) {
+                        pipe.end(Level.WARN, e.getMessage());
                     } catch (IOException e) {
-                        // Usually the game closing its end mid-stream (broken pipe / reset):
-                        // a normal disconnect, not worth a warning.
-                        LOG.debug("ZTLink relay #{}: closed: {}", pipe.id, e.toString());
-                        pipe.closed = true;
+                        // The game closing its end mid-stream (broken pipe / reset).
+                        pipe.end(Level.INFO, "game connection error: " + e);
                     } catch (Exception e) {
-                        LOG.warn("ZTLink relay #{}: {}", pipe.id, e.toString());
-                        pipe.closed = true;
+                        pipe.end(Level.WARN, "relay error: " + e);
                     }
                     if (pipe.closed) {
                         pipe.release();
                         it.remove();
                     }
+                }
+                long round = System.nanoTime() - roundStart;
+                if (round > SLOW_ROUND_NS) {
+                    LOG.warn("ZTLink: I/O thread was blocked for {} ms (a libzt call blocked, or the JVM paused)",
+                            TimeUnit.NANOSECONDS.toMillis(round));
                 }
                 if (progress) {
                     idle = MIN_IDLE_NS;
@@ -148,6 +158,23 @@ public final class ZtIo {
                 LOG.error("ZTLink I/O loop error", t);
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
             }
+        }
+    }
+
+    private static String seconds(long nanos) {
+        return String.format(Locale.ROOT, "%.1f s", nanos / 1e9);
+    }
+
+    private static String bytes(long n) {
+        if (n < 1024) return n + " B";
+        if (n < 1024 * 1024) return String.format(Locale.ROOT, "%.1f KB", n / 1024.0);
+        return String.format(Locale.ROOT, "%.1f MB", n / (1024.0 * 1024));
+    }
+
+    /** A failure of the ZeroTier side of a pipe (as opposed to the local game socket). */
+    private static final class ZeroTierIOException extends IOException {
+        ZeroTierIOException(String op, int rc) {
+            super("ZeroTier " + op + " failed: errno " + Errno.describe(-rc));
         }
     }
 
@@ -198,7 +225,7 @@ public final class ZtIo {
             if (closed) return false;
             fd = ZeroTierNative.zts_bsd_socket(ZeroTierNative.ZTS_AF_INET, ZeroTierNative.ZTS_SOCK_DGRAM, 0);
             if (fd < 0) {
-                LOG.warn("ZTLink udp #{}: socket() failed: {}", id, fd);
+                LOG.warn("ZTLink udp #{}: socket() failed: errno {}", id, Errno.describe(-fd));
                 closed = true;
                 return false;
             }
@@ -206,7 +233,7 @@ public final class ZtIo {
             // UDP connect only records the peer (no handshake), so it completes immediately.
             int rc = ZeroTierNative.zts_ztlink_connect_nb(fd, host, port);
             if (rc < 0) {
-                LOG.warn("ZTLink udp #{}: connect to {}:{} failed, errno {}", id, host, port, -rc);
+                LOG.warn("ZTLink udp #{}: connect to {}:{} failed, errno {}", id, host, port, Errno.describe(-rc));
                 release();
                 closed = true;
                 return false;
@@ -223,13 +250,13 @@ public final class ZtIo {
                 if (w < 0 && wouldBlock(w)) break; // lwIP is out of buffers: retry next round
                 out.poll();
                 queued.decrementAndGet();
-                if (w < 0) LOG.debug("ZTLink udp #{}: send dropped, errno {}", id, -w);
+                if (w < 0) LOG.debug("ZTLink udp #{}: send dropped, errno {}", id, Errno.describe(-w));
                 progress = true;
             }
             while (true) {
                 int n = ZeroTierNative.zts_bsd_read_offset(fd, recvBuf, 0, recvBuf.length);
                 if (n < 0) {
-                    if (!wouldBlock(n)) LOG.debug("ZTLink udp #{}: receive errno {}", id, -n);
+                    if (!wouldBlock(n)) LOG.debug("ZTLink udp #{}: receive errno {}", id, Errno.describe(-n));
                     break;
                 }
                 onReceive.accept(Arrays.copyOf(recvBuf, n));
@@ -256,6 +283,17 @@ public final class ZtIo {
         boolean connected;
         long connectDeadline;
         boolean closed;
+
+        // For the log line when the pipe ends.
+        long openedAt;
+        long bytesDown;
+        long bytesUp;
+        /** Last time data arrived from ZeroTier (the server). */
+        long lastDownAt;
+        boolean stalled;
+        /** When the first side ended (0 = both open), and which one. */
+        long halfClosedAt;
+        String firstEnd;
 
         // ZeroTier -> local
         final byte[] downArr = new byte[BUF];
@@ -286,18 +324,20 @@ public final class ZtIo {
             }
             fd = ZeroTierNative.zts_bsd_socket(ZeroTierNative.ZTS_AF_INET, ZeroTierNative.ZTS_SOCK_STREAM, 0);
             if (fd < 0) {
-                LOG.warn("ZTLink relay #{}: socket() failed: {}", id, fd);
+                LOG.warn("ZTLink relay #{}: socket() failed: errno {}", id, Errno.describe(-fd));
                 closeLocal();
                 return false;
             }
             ZeroTierNative.zts_set_blocking(fd, 0);
             ZeroTierNative.zts_set_no_delay(fd, 1);
-            connectDeadline = System.nanoTime() + CONNECT_TIMEOUT_NS;
+            openedAt = System.nanoTime();
+            lastDownAt = openedAt;
+            connectDeadline = openedAt + CONNECT_TIMEOUT_NS;
             return true;
         }
 
         /** @return whether any bytes moved or the state changed. */
-        boolean step() throws IOException {
+        boolean step(long now) throws IOException {
             if (!connected) return stepConnect();
             boolean progress = false;
 
@@ -306,12 +346,19 @@ public final class ZtIo {
                 int n = ZeroTierNative.zts_bsd_read_offset(fd, downArr, 0, BUF);
                 if (n > 0) {
                     down.clear().limit(n);
+                    bytesDown += n;
+                    if (stalled) {
+                        stalled = false;
+                        LOG.info("ZTLink relay #{}: data from the server resumed after {}", id, seconds(now - lastDownAt));
+                    }
+                    lastDownAt = now;
                     progress = true;
                 } else if (n == 0) {
                     ztEof = true;
+                    sideEnded(now, "the server closed the connection");
                     progress = true;
                 } else if (!wouldBlock(n)) {
-                    throw new IOException("zerotier read errno " + -n);
+                    throw new ZeroTierIOException("read", n);
                 }
             }
             if (down.hasRemaining()) {
@@ -335,6 +382,7 @@ public final class ZtIo {
                     progress = true;
                 } else if (n < 0) {
                     localEof = true;
+                    sideEnded(now, "the game closed the connection");
                     progress = true;
                 }
             }
@@ -342,9 +390,10 @@ public final class ZtIo {
                 int w = ZeroTierNative.zts_bsd_write_offset(fd, upArr, up.position(), up.remaining());
                 if (w > 0) {
                     up.position(up.position() + w);
+                    bytesUp += w;
                     progress = true;
                 } else if (!wouldBlock(w) && w != 0) {
-                    throw new IOException("zerotier write errno " + -w);
+                    throw new ZeroTierIOException("write", w);
                 }
             }
             if (localEof && !up.hasRemaining() && !ztOutShut) {
@@ -354,20 +403,38 @@ public final class ZtIo {
             }
 
             if (ztEof && localEof && !down.hasRemaining() && !up.hasRemaining()) {
-                closed = true;
-                progress = true;
+                end(Level.INFO, firstEnd);
+                return true;
+            }
+            if (halfClosedAt != 0 && now - halfClosedAt > HALF_CLOSE_LIMIT_NS) {
+                // The other side never finished: with a dead path the server never sees our FIN.
+                end(Level.WARN, firstEnd + ", and the other side was still open " + seconds(now - halfClosedAt) + " later");
+                return true;
+            }
+            if (!stalled && !ztEof && now - lastDownAt > STALL_WARN_NS) {
+                stalled = true;
+                LOG.warn("ZTLink relay #{}: no data from the server for {} ({} down so far)",
+                        id, seconds(now - lastDownAt), bytes(bytesDown));
             }
             return progress;
         }
 
+        private void sideEnded(long now, String what) {
+            if (halfClosedAt == 0) {
+                halfClosedAt = now;
+                firstEnd = what;
+            }
+        }
+
         private boolean stepConnect() {
             int rc = ZeroTierNative.zts_ztlink_connect_nb(fd, host, port);
-            if (rc == 0 || rc == -EISCONN) {
+            if (rc == 0 || rc == -Errno.EISCONN) {
                 connected = true;
-                LOG.debug("ZTLink relay #{}: connected to {}:{}", id, host, port);
+                lastDownAt = System.nanoTime();
+                LOG.debug("ZTLink relay #{}: connected to {}:{} in {}", id, host, port, seconds(lastDownAt - openedAt));
                 return true;
             }
-            if (rc == -EINPROGRESS || rc == -EALREADY || wouldBlock(rc)) {
+            if (rc == -Errno.EINPROGRESS || rc == -Errno.EALREADY || wouldBlock(rc)) {
                 if (System.nanoTime() > connectDeadline) {
                     LOG.warn("ZTLink relay #{}: connect to {}:{} timed out", id, host, port);
                     closed = true;
@@ -375,9 +442,22 @@ public final class ZtIo {
                 }
                 return false;
             }
-            LOG.warn("ZTLink relay #{}: connect to {}:{} failed, errno {}", id, host, port, -rc);
+            LOG.warn("ZTLink relay #{}: connect to {}:{} failed, errno {}", id, host, port, Errno.describe(-rc));
             closed = true;
             return true;
+        }
+
+        /**
+         * Mark the pipe closed and log one line on how it ended. Errors are logged at {@code level};
+         * a clean end of a short connection (a server-list ping) only at DEBUG.
+         */
+        void end(Level level, String why) {
+            closed = true;
+            long now = System.nanoTime();
+            long life = now - openedAt;
+            if (level == Level.INFO && life < LOG_SESSION_NS) level = Level.DEBUG;
+            LOG.atLevel(level).log("ZTLink relay #{} to {}:{} closed after {}: {}; {} down, {} up, last data from the server {} ago",
+                    id, host, port, seconds(life), why, bytes(bytesDown), bytes(bytesUp), seconds(now - lastDownAt));
         }
 
         void release() {

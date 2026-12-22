@@ -26,7 +26,10 @@ Shipped only inside our modpack (not published). Mod id `ztlink`.
   matrix (`.github/workflows/build.yml`). Windows needs the `sin_addr` patch (libzt #267);
   the empty-JNI-stub problem from #277 is already fixed on `main`. Also patched for all
   platforms: `zts_bsd_write_offset` applied the offset to the JNI handle instead of the bytes
-  (`patches/libzt-0002`), plus the non-blocking connect above (`patches/libzt-0003`). Windows links the MSVC
+  (`patches/libzt-0002`), plus the non-blocking connect above (`patches/libzt-0003`). The JNI socket
+  calls clear `zts_errno` first and report a failure that leaves it unset as `-EIO`
+  (`patches/libzt-0006`): stock code returned `-(zts_errno)`, which is `0` (read as end of stream,
+  fd 0 or connect success) or stale after libzt's own errors such as `ZTS_ERR_SERVICE`. Windows links the MSVC
   runtime statically; Linux links libstdc++ statically.
 - One node per JVM (libzt is a global singleton). `zts_node_free()` only at game shutdown.
 
@@ -54,6 +57,11 @@ Shipped only inside our modpack (not published). Mod id `ztlink`.
 - If the node isn't online / not on that network, fail immediately with a ZeroTier-specific
   message instead of a 30 s timeout.
 - An installed ZeroTier One on the player's machine is ignored; ZTLink always uses its own node.
+- Diagnostics in `latest.log` (a ZeroTier relay hides the cause from Minecraft, which only says
+  "Disconnected" or "Timed out"): every game connection logs how it ended (who closed first or the
+  ZeroTier errno, bytes each way, time since the server last sent data); 10 s without data from
+  the server is logged, and so is its end; a connection left half-closed for 30 s is closed. The
+  node logs going offline/online, network down, and peer path changes (direct / relayed / dead).
 
 ### Config & UI
 - `config/ztlink.toml`, shipped in the modpack: `networkId`, `serverName`, `serverAddress`

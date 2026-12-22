@@ -1,0 +1,251 @@
+--- a/src/bindings/java/JavaSockets.cxx
++++ b/src/bindings/java/JavaSockets.cxx
+@@ -30,6 +30,19 @@
+ 
+ extern int zts_errno;
+ 
++// ZTLink patch: report socket errors reliably. A failed call used to return -(zts_errno), but
++// libzt's own failures (e.g. ZTS_ERR_SERVICE) and some lwIP paths don't set zts_errno, and lwIP
++// sets it to 0 after every successful call: the caller got a stale code (e.g. -EWOULDBLOCK,
++// retried forever) or 0 (read as end of stream, or as fd 0 from socket()). zts_errno is now
++// cleared before each call, and a failure that leaves it unset is reported as -ZTS_EIO.
++static inline jint ztlink_ret(int retval)
++{
++    if (retval > -1) {
++        return retval;
++    }
++    return zts_errno > 0 ? -(zts_errno) : -ZTS_EIO;
++}
++
+ namespace ZeroTier {
+ 
+ extern uint8_t _state;
+@@ -66,15 +79,17 @@
+     jint type,
+     jint protocol)
+ {
++    zts_errno = 0;
+     int retval = zts_bsd_socket(family, type, protocol);
+-    return retval > -1 ? retval : -(zts_errno);   // Encode lwIP errno into return value for JNI functions only
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL
+ Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1listen(JNIEnv* env, jclass clazz, jint fd, int backlog)
+ {
++    zts_errno = 0;
+     int retval = zts_bsd_listen(fd, backlog);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1accept(
+@@ -85,9 +100,10 @@
+ {
+     struct zts_sockaddr_storage ss;
+     zts_socklen_t addrlen = sizeof(struct zts_sockaddr_storage);
++    zts_errno = 0;
+     int retval = zts_bsd_accept(fd, (zts_sockaddr*)&ss, &addrlen);
+     ss2zta(env, &ss, addr);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jboolean JNICALL
+@@ -95,19 +111,21 @@
+ {
+     struct zts_sockaddr_storage ss;
+     zts_socklen_t addrlen = sizeof(struct zts_sockaddr_storage);
++    zts_errno = 0;
+     int retval = zts_bsd_getsockname(fd, (struct zts_sockaddr*)&ss, &addrlen);
+     ss2zta(env, &ss, addr);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL
+ Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1getpeername(JNIEnv* env, jclass clazz, jint fd, jobject addr)
+ {
+     struct zts_sockaddr_storage ss;
++    zts_errno = 0;
+     int retval =
+         zts_bsd_getpeername(fd, (struct zts_sockaddr*)&ss, (zts_socklen_t*)sizeof(struct zts_sockaddr_storage));
+     ss2zta(env, &ss, addr);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1close(JNIEnv* env, jclass clazz, jint fd)
+@@ -144,6 +162,7 @@
+         e = &_exceptfds;
+         ztfdset2fdset(env, nfds, exceptfds, &_exceptfds);
+     }
++    zts_errno = 0;
+     int retval = zts_bsd_select(nfds, r, w, e, &_timeout);
+     if (readfds) {
+         fdset2ztfdset(env, nfds, &_readfds, readfds);
+@@ -154,14 +173,15 @@
+     if (exceptfds) {
+         fdset2ztfdset(env, nfds, &_exceptfds, exceptfds);
+     }
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL
+ Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1fcntl(JNIEnv* env, jclass clazz, jint fd, jint cmd, jint flags)
+ {
++    zts_errno = 0;
+     int retval = zts_bsd_fcntl(fd, cmd, flags);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT int JNICALL Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1ioctl(
+@@ -174,6 +194,7 @@
+     int retval = ZTS_ERR_OK;
+     if (request == FIONREAD) {
+         int bytesRemaining = 0;
++        zts_errno = 0;
+         retval = zts_bsd_ioctl(fd, request, &bytesRemaining);
+         // set value in general object
+         jclass c = env->GetObjectClass(argp);
+@@ -186,9 +207,10 @@
+     if (request == FIONBIO) {
+         // TODO: double check
+         int meaninglessVariable = 0;
++        zts_errno = 0;
+         retval = zts_bsd_ioctl(fd, request, &meaninglessVariable);
+     }
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1send(
+@@ -199,9 +221,10 @@
+     int flags)
+ {
+     void* data = env->GetPrimitiveArrayCritical(buf, NULL);
++    zts_errno = 0;
+     int retval = zts_bsd_send(fd, data, env->GetArrayLength(buf), flags);
+     env->ReleasePrimitiveArrayCritical(buf, data, 0);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1sendto(
+@@ -217,9 +240,10 @@
+     zta2ss(env, &ss, addr);
+     zts_socklen_t addrlen =
+         ss.ss_family == ZTS_AF_INET ? sizeof(struct zts_sockaddr_in) : sizeof(struct zts_sockaddr_in6);
++    zts_errno = 0;
+     int retval = zts_bsd_sendto(fd, data, env->GetArrayLength(buf), flags, (struct zts_sockaddr*)&ss, addrlen);
+     env->ReleasePrimitiveArrayCritical(buf, data, 0);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1recv(
+@@ -230,9 +254,10 @@
+     jint flags)
+ {
+     void* data = env->GetPrimitiveArrayCritical(buf, NULL);
++    zts_errno = 0;
+     int retval = zts_bsd_recv(fd, data, env->GetArrayLength(buf), flags);
+     env->ReleasePrimitiveArrayCritical(buf, data, 0);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1recvfrom(
+@@ -246,19 +271,21 @@
+     zts_socklen_t addrlen = sizeof(struct zts_sockaddr_storage);
+     struct zts_sockaddr_storage ss;
+     void* data = env->GetPrimitiveArrayCritical(buf, NULL);
++    zts_errno = 0;
+     int retval = zts_bsd_recvfrom(fd, data, env->GetArrayLength(buf), flags, (struct zts_sockaddr*)&ss, &addrlen);
+     env->ReleasePrimitiveArrayCritical(buf, data, 0);
+     ss2zta(env, &ss, addr);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL
+ Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1read(JNIEnv* env, jclass clazz, jint fd, jbyteArray buf)
+ {
+     void* data = env->GetPrimitiveArrayCritical(buf, NULL);
++    zts_errno = 0;
+     int retval = zts_bsd_read(fd, data, env->GetArrayLength(buf));
+     env->ReleasePrimitiveArrayCritical(buf, data, 0);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ ssize_t zts_bsd_read_offset(int fd, void* buf, size_t offset, size_t len)
+@@ -276,9 +303,10 @@
+     jint len)
+ {
+     void* data = env->GetPrimitiveArrayCritical(buf, NULL);
++    zts_errno = 0;
+     int retval = zts_bsd_read_offset(fd, data, offset, len);
+     env->ReleasePrimitiveArrayCritical(buf, data, 0);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1read_1length(
+@@ -289,18 +317,20 @@
+     jint len)
+ {
+     void* data = env->GetPrimitiveArrayCritical(buf, NULL);
++    zts_errno = 0;
+     int retval = zts_bsd_read(fd, data, len);
+     env->ReleasePrimitiveArrayCritical(buf, data, 0);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL
+ Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1write(JNIEnv* env, jclass clazz, jint fd, jbyteArray buf)
+ {
+     void* data = env->GetPrimitiveArrayCritical(buf, NULL);
++    zts_errno = 0;
+     int retval = zts_bsd_write(fd, data, env->GetArrayLength(buf));
+     env->ReleasePrimitiveArrayCritical(buf, data, 0);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1write_1offset(
+@@ -313,16 +343,18 @@
+ {
+     // ZTLink patch: offset must be applied to the array contents, not the jbyteArray handle.
+     char* data = (char*)env->GetPrimitiveArrayCritical(buf, NULL);
++    zts_errno = 0;
+     int retval = zts_bsd_write(fd, data + offset, len);
+     env->ReleasePrimitiveArrayCritical(buf, data, JNI_ABORT);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL
+ Java_com_zerotier_sockets_ZeroTierNative_zts_1bsd_1write_1byte(JNIEnv* env, jclass clazz, jint fd, jbyte buf)
+ {
++    zts_errno = 0;
+     int retval = zts_bsd_write(fd, &buf, 1);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ JNIEXPORT jint JNICALL
+@@ -1115,8 +1147,9 @@
+     if (err != ZTS_ERR_OK) {
+         return ZTS_ERR_ARG;
+     }
++    zts_errno = 0;
+     int retval = zts_bsd_connect(fd, (struct zts_sockaddr*)&ss, addrlen);
+-    return retval > -1 ? retval : -(zts_errno);
++    return ztlink_ret(retval);
+ }
+ 
+ // ZTLink patch: all managed routes of a network as "target/bits@via" joined by ','.
