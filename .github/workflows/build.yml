@@ -64,3 +64,44 @@ jobs:
           name: ztlink
           path: build/libs/*.jar
           if-no-files-found: error
+
+  # Every push to ztlink-v1 replaces the rolling "latest" pre-release with the new jar.
+  release:
+    needs: mod
+    if: github.event_name == 'push' && github.ref == 'refs/heads/ztlink-v1'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release-latest
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ztlink
+          path: dist/
+      - name: Publish the "latest" pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          # Runs can finish out of order: never let an older commit replace a newer one.
+          head=$(gh api "repos/$GH_REPO/commits/ztlink-v1" --jq .sha)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "ztlink-v1 has moved on to $head; not publishing $GITHUB_SHA"
+            exit 0
+          fi
+          {
+            echo "Automatic build of ztlink-v1 at ${GITHUB_SHA:0:7}, replaced on every push."
+            echo
+            echo '```'
+            printf '%s\n' "$COMMIT_MESSAGE" | head -n 1
+            echo '```'
+          } > notes.md
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest dist/*.jar \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Latest build (${GITHUB_SHA:0:7})" \
+            --notes-file notes.md
