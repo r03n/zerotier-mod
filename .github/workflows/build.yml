@@ -7,15 +7,16 @@ on:
 
 jobs:
   natives:
-    name: natives (${{ matrix.platform }})
+    name: natives (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { platform: macos-arm64, os: macos-latest }
-          - { platform: macos-x64,   os: macos-latest }      # cross-built with CMAKE_OSX_ARCHITECTURES
-          - { platform: linux-x64,   os: ubuntu-22.04 }  # older glibc baseline
-          - { platform: windows-x64, os: windows-2022 }
+          # One job for both macOS builds: macOS runners are scarce, so each extra job can queue for
+          # a long time. macos-x64 is cross-built with CMAKE_OSX_ARCHITECTURES.
+          - { name: macos,       platforms: macos-arm64 macos-x64, os: macos-latest }
+          - { name: linux-x64,   platforms: linux-x64,             os: ubuntu-22.04 }  # older glibc baseline
+          - { name: windows-x64, platforms: windows-x64,           os: windows-2022 }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -29,10 +30,10 @@ jobs:
           distribution: temurin
           java-version: 21
       - name: Build libzt
-        run: scripts/build-natives.sh ${{ matrix.platform }}
+        run: for p in ${{ matrix.platforms }}; do scripts/build-natives.sh "$p"; done
       - uses: actions/upload-artifact@v4
         with:
-          name: natives-${{ matrix.platform }}
+          name: natives-${{ matrix.name }}
           path: natives/
           if-no-files-found: error
 
