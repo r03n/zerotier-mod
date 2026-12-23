@@ -52,8 +52,14 @@ public final class ZtNode {
     private volatile List<Subnet> subnets = List.of();
     private volatile boolean routesDirty = true;
     private volatile boolean started;
-    /** Only touched by libzt's event thread; avoids repeating offline/online lines. */
-    private boolean nodeOffline;
+    /**
+     * ZeroTier says "offline" 30 s after it last heard from a root server, but only contacts the
+     * roots about every 224 s, so a healthy node is "offline" for over 3 minutes at a time. Only a
+     * longer gap means contact was really lost.
+     */
+    private static final long ROOT_CONTACT_LOST_NS = TimeUnit.MINUTES.toNanos(5);
+    /** When the node last went "offline" (0 = online). Only touched by libzt's event thread. */
+    private long offlineSince;
 
     private ZtNode() {}
 
@@ -186,16 +192,16 @@ public final class ZtNode {
         try {
             if (code == ZeroTierNative.ZTS_EVENT_NODE_ONLINE) {
                 nodeId = node.getId();
-                if (nodeOffline) {
-                    nodeOffline = false;
-                    LOG.info("ZTLink: node back online");
+                if (offlineSince != 0) {
+                    long gap = System.nanoTime() - offlineSince;
+                    offlineSince = 0;
+                    if (gap > ROOT_CONTACT_LOST_NS) {
+                        LOG.warn("ZTLink: back in contact with ZeroTier's root servers after {} s without",
+                                TimeUnit.NANOSECONDS.toSeconds(gap));
+                    }
                 }
             } else if (code == ZeroTierNative.ZTS_EVENT_NODE_OFFLINE) {
-                if (state == State.READY || state == State.JOINING) detail = "node offline, reconnecting";
-                if (!nodeOffline) {
-                    nodeOffline = true;
-                    LOG.warn("ZTLink: node offline (lost contact with ZeroTier's root servers)");
-                }
+                if (offlineSince == 0) offlineSince = System.nanoTime();
             } else if (code >= ZeroTierNative.ZTS_EVENT_PEER_DIRECT && code <= ZeroTierNative.ZTS_EVENT_PEER_PATH_DEAD) {
                 logPeerEvent(id, code);
             } else if (code == ZeroTierNative.ZTS_EVENT_ADDR_REMOVED_IP4) {

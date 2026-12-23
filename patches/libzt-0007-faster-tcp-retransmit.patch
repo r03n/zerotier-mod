@@ -1,0 +1,15 @@
+--- a/src/lwipopts.h
++++ b/src/lwipopts.h
+@@ -101,7 +101,11 @@
+ #define IP_REASS_MAXAGE                 15
+ #define IP_REASS_MAX_PBUFS              32
+ // tcp
+-#define TCP_TMR_INTERVAL                250
++// ZTLink patch: was 250. lwIP counts retransmission timeouts in ticks of twice this, never fewer
++// than about 3, and doubles them on every loss: at 250 the first resend waits 1.5-2 s and a few
++// losses in a row silence the upload for 15 s or more, so the game server drops the player
++// ("Timed out"). At 50 the first resend waits 0.3-0.4 s.
++#define TCP_TMR_INTERVAL                50
+ #define TCP_WND                         0xffff0
+ #define TCP_MAXRTX                      12
+ #define TCP_SYNMAXRTX                   12

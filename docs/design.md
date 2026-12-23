@@ -29,7 +29,10 @@ Shipped only inside our modpack (not published). Mod id `ztlink`.
   (`patches/libzt-0002`), plus the non-blocking connect above (`patches/libzt-0003`). The JNI socket
   calls clear `zts_errno` first and report a failure that leaves it unset as `-EIO`
   (`patches/libzt-0006`): stock code returned `-(zts_errno)`, which is `0` (read as end of stream,
-  fd 0 or connect success) or stale after libzt's own errors such as `ZTS_ERR_SERVICE`. Windows links the MSVC
+  fd 0 or connect success) or stale after libzt's own errors such as `ZTS_ERR_SERVICE`. lwIP's TCP
+  timer runs every 50 ms instead of 250 (`patches/libzt-0007`), so lost packets are resent after
+  0.3-0.4 s instead of 1.5-2 s: on a lossy path the slow resends could silence the upload long
+  enough for the server to drop the player with "Timed out". Windows links the MSVC
   runtime statically; Linux links libstdc++ statically.
 - One node per JVM (libzt is a global singleton). `zts_node_free()` only at game shutdown.
 
@@ -61,7 +64,10 @@ Shipped only inside our modpack (not published). Mod id `ztlink`.
   "Disconnected" or "Timed out"): every game connection logs how it ended (who closed first or the
   ZeroTier errno, bytes each way, time since the server last sent data); 10 s without data from
   the server is logged, and so is its end; a connection left half-closed for 30 s is closed. The
-  node logs going offline/online, network down, and peer path changes (direct / relayed / dead).
+  node logs network down, peer path changes (direct / relayed / dead), and losing the root servers
+  for over 5 minutes, once they are back (ZeroTier's own "offline" event also fires on healthy nodes,
+  which only contact the roots every ~224 s).
+- The mod version includes the commit (`0.1.0+1c1d40a`), so the mod list in a log identifies the build.
 
 ### Config & UI
 - `config/ztlink.toml`, shipped in the modpack: `networkId`, `serverName`, `serverAddress`

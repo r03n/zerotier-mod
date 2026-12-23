@@ -4,7 +4,12 @@ plugins {
     id 'idea'
 }
 
-version = mod_version
+// The commit goes into the version (e.g. 0.1.0+1c1d40a, "-dirty" with uncommitted changes), so a
+// player's log shows which build they run.
+def commit = providers.exec {
+    commandLine 'git', 'describe', '--always', '--dirty', '--abbrev=7', '--exclude=*'
+}.standardOutput.asText.get().trim()
+version = "${mod_version}+${commit}"
 group = mod_group_id
 
 base {
@@ -53,7 +58,7 @@ var generateModMetadata = tasks.register("generateModMetadata", ProcessResources
             mod_id                 : mod_id,
             mod_name               : mod_name,
             mod_license            : mod_license,
-            mod_version            : mod_version,
+            mod_version            : project.version,
     ]
     inputs.properties replaceProperties
     expand replaceProperties
@@ -65,6 +70,8 @@ neoForge.ideSyncTask generateModMetadata
 
 // Ship the third-party license texts (libzt, ZeroTierOne) inside the jar.
 tasks.named('jar', Jar) {
+    // Keep the file name (and the "latest" release's download link) the same for every build.
+    archiveVersion = mod_version
     from('ext/libzt/LICENSE.txt') { into 'META-INF/licenses'; rename { 'libzt-LICENSE.txt' } }
     from('ext/libzt/ext/ZeroTierOne/LICENSE.txt') { into 'META-INF/licenses'; rename { 'ZeroTierOne-LICENSE.txt' } }
 }
