@@ -13,8 +13,9 @@ jobs:
       matrix:
         include:
           # One job for both macOS builds: macOS runners are scarce, so each extra job can queue for
-          # a long time. macos-x64 is cross-built with CMAKE_OSX_ARCHITECTURES.
-          - { name: macos,       platforms: macos-arm64 macos-x64, os: macos-latest }
+          # a long time. macos-x64 is cross-built with CMAKE_OSX_ARCHITECTURES. Not macos-latest: in
+          # December 2026 its jobs queued until GitHub gave up, while macos-15 started at once.
+          - { name: macos,       platforms: macos-arm64 macos-x64, os: macos-15 }
           - { name: linux-x64,   platforms: linux-x64,             os: ubuntu-22.04 }  # older glibc baseline
           - { name: windows-x64, platforms: windows-x64,           os: windows-2022 }
     runs-on: ${{ matrix.os }}
