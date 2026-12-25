@@ -32,7 +32,9 @@ Shipped only inside our modpack (not published). Mod id `ztlink`.
   fd 0 or connect success) or stale after libzt's own errors such as `ZTS_ERR_SERVICE`. lwIP's TCP
   timer runs every 50 ms instead of 250 (`patches/libzt-0007`), so lost packets are resent after
   0.3-0.4 s instead of 1.5-2 s: on a lossy path the slow resends could silence the upload long
-  enough for the server to drop the player with "Timed out". Windows links the MSVC
+  enough for the server to drop the player with "Timed out". Network config requests carry the
+  OS and architecture (`patches/libzt-0008`, the `"o"` field that ZeroTier 1.16 added), so the member
+  list on my.zerotier.com shows e.g. `windows` / `x86_64` instead of `unknown`. Windows links the MSVC
   runtime statically; Linux links libstdc++ statically.
 - One node per JVM (libzt is a global singleton). `zts_node_free()` only at game shutdown.
 

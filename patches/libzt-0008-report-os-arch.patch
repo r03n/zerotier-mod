@@ -1,0 +1,38 @@
+--- a/ext/ZeroTierOne/node/Network.cpp
++++ b/ext/ZeroTierOne/node/Network.cpp
+@@ -1248,6 +1248,7 @@
+ 
+ 	Dictionary<ZT_NETWORKCONFIG_METADATA_DICT_CAPACITY> rmd;
+ 	rmd.add(ZT_NETWORKCONFIG_REQUEST_METADATA_KEY_VERSION,(uint64_t)ZT_NETWORKCONFIG_VERSION);
++	rmd.add(ZT_NETWORKCONFIG_REQUEST_METADATA_KEY_OS_ARCH,ZTLINK_OS_NAME "/" ZTLINK_ARCH_NAME); // ZTLink patch
+ 	rmd.add(ZT_NETWORKCONFIG_REQUEST_METADATA_KEY_NODE_VENDOR,(uint64_t)ZT_VENDOR_ZEROTIER);
+ 	rmd.add(ZT_NETWORKCONFIG_REQUEST_METADATA_KEY_PROTOCOL_VERSION,(uint64_t)ZT_PROTO_VERSION);
+ 	rmd.add(ZT_NETWORKCONFIG_REQUEST_METADATA_KEY_NODE_MAJOR_VERSION,(uint64_t)ZEROTIER_ONE_VERSION_MAJOR);
+--- a/ext/ZeroTierOne/node/NetworkConfig.hpp
++++ b/ext/ZeroTierOne/node/NetworkConfig.hpp
+@@ -105,6 +105,25 @@
+ 
+ // Network config version
+ #define ZT_NETWORKCONFIG_REQUEST_METADATA_KEY_VERSION "v"
++// ZTLink patch: "<os>/<architecture>", as sent by ZeroTier 1.16 and later. Without it the network's
++// member list shows both as "unknown". Controllers split it at the slash: always send exactly one.
++#define ZT_NETWORKCONFIG_REQUEST_METADATA_KEY_OS_ARCH "o"
++#if defined(_WIN32)
++#define ZTLINK_OS_NAME "windows"
++#elif defined(__APPLE__)
++#define ZTLINK_OS_NAME "macos"
++#elif defined(__linux__)
++#define ZTLINK_OS_NAME "linux"
++#else
++#define ZTLINK_OS_NAME "unknown"
++#endif
++#if defined(__x86_64__) || defined(_M_X64)
++#define ZTLINK_ARCH_NAME "x86_64"
++#elif defined(__aarch64__) || defined(_M_ARM64)
++#define ZTLINK_ARCH_NAME "arm64"
++#else
++#define ZTLINK_ARCH_NAME "unknown"
++#endif
+ // Protocol version (see Packet.hpp)
+ #define ZT_NETWORKCONFIG_REQUEST_METADATA_KEY_PROTOCOL_VERSION "pv"
+ // Software vendor
