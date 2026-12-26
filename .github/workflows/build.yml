@@ -94,16 +94,20 @@ jobs:
             echo "ztlink-v1 has moved on to $head; not publishing $GITHUB_SHA"
             exit 0
           fi
+          # Title: the version players see in their log (e.g. 0.1.0+1c1d40a), then the commit's title.
+          version=$(unzip -p dist/*.jar META-INF/neoforge.mods.toml | sed -n 's/^version="\(.*\)"$/\1/p')
+          test -n "$version" || { echo "no version in the jar"; exit 1; }
+          subject=$(printf '%s\n' "$COMMIT_MESSAGE" | head -n 1)
           {
             echo "Automatic build of ztlink-v1 at ${GITHUB_SHA:0:7}, replaced on every push."
             echo
             echo '```'
-            printf '%s\n' "$COMMIT_MESSAGE" | head -n 1
+            printf '%s\n' "$subject"
             echo '```'
           } > notes.md
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest dist/*.jar \
             --prerelease \
             --target "$GITHUB_SHA" \
-            --title "Latest build (${GITHUB_SHA:0:7})" \
+            --title "ZTLink $version: $subject" \
             --notes-file notes.md
