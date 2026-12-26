@@ -7,7 +7,7 @@ on every platform, before building features. Watch especially for libzt #266
 ## Build
 ```sh
 scripts/build-natives.sh          # host platform; CI builds all four
-./gradlew build                   # → build/libs/ztlink-0.1.0.jar
+./gradlew build                   # → build/libs/ztlink-0.1.0+<commit>.jar
 ```
 
 ## Server side (once)

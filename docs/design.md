@@ -76,6 +76,7 @@ Shipped only inside our modpack (not published). Mod id `ztlink`.
   for over 5 minutes, once they are back (ZeroTier's own "offline" event also fires on healthy nodes,
   which only contact the roots every ~224 s).
 - The mod version includes the commit (`0.1.0+1c1d40a`), so the mod list in a log identifies the build.
+  The jar's file name has it too (`ztlink-0.1.0+1c1d40a.jar`), so each release has its own download link.
 
 ### Config & UI
 - `config/ztlink.toml`, shipped in the modpack: `networkId`, `serverName`, `serverAddress`
