@@ -34,7 +34,10 @@ Shipped only inside our modpack (not published). Mod id `ztlink`.
   0.3-0.4 s instead of 1.5-2 s: on a lossy path the slow resends could silence the upload long
   enough for the server to drop the player with "Timed out". Network config requests carry the
   OS and architecture (`patches/libzt-0008`, the `"o"` field that ZeroTier 1.16 added), so the member
-  list on my.zerotier.com shows e.g. `windows` / `x86_64` instead of `unknown`. Windows links the MSVC
+  list on my.zerotier.com shows e.g. `windows` / `x86_64` instead of `unknown`. libzt's event thread
+  can no longer exit right after it starts (`patches/libzt-0009`): its "running" flag was set only
+  after the thread was created, so some launches (3-4% in a stress test) never got an event and
+  stayed at "still joining network" until the game was restarted. Windows links the MSVC
   runtime statically; Linux links libstdc++ statically.
 - One node per JVM (libzt is a global singleton). `zts_node_free()` only at game shutdown.
 
@@ -44,6 +47,9 @@ Shipped only inside our modpack (not published). Mod id `ztlink`.
   Reinstalling/updating the modpack keeps the same node id → same ZeroTier IP.
 - A lock file prevents two instances running the same identity; the second shows
   "identity in use" and does not start ZeroTier.
+- Before the node starts, cached configs (`identity/networks.d/`) of all networks but the configured
+  one are deleted. libzt rejoins every cached network, even a deleted one; when the pack moved to a
+  new network with the same subnet, traffic for the server went into the old one and timed out.
 
 ### Routing
 - libzt sockets are not `java.net.Socket` and have no NIO, so Netty can't use them.

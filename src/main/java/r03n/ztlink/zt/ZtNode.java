@@ -5,12 +5,17 @@ import com.zerotier.sockets.ZeroTierNative;
 import com.zerotier.sockets.ZeroTierNode;
 import org.slf4j.Logger;
 
+import java.io.IOException;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 
 /**
  * The one embedded ZeroTier node of this JVM (libzt is a process-wide singleton).
@@ -44,6 +49,8 @@ public final class ZtNode {
 
     private final ZeroTierNode node = new ZeroTierNode();
     private volatile State state = State.OFF;
+    private static final AtomicReferenceFieldUpdater<ZtNode, State> STATE =
+            AtomicReferenceFieldUpdater.newUpdater(ZtNode.class, State.class, "state");
     private volatile String detail = "";
     private volatile long nodeId;
     private volatile long networkId;
@@ -156,6 +163,8 @@ public final class ZtNode {
             return;
         }
 
+        forgetOtherNetworks(identityDir.resolve("networks.d"), nwid);
+
         state = State.STARTING;
         try {
             node.initFromStorage(identityDir.toString());
@@ -183,9 +192,35 @@ public final class ZtNode {
             detail = "no network configured";
             return;
         }
-        state = State.JOINING;
+        // libzt rejoins a cached network by itself, so the event thread may already have set READY (or
+        // an error). Don't overwrite that: libzt sends those events once, not again.
+        STATE.compareAndSet(this, State.STARTING, State.JOINING);
         LOG.info("ZTLink: joining network {}", String.format("%016x", nwid));
         node.join(nwid);
+    }
+
+    /**
+     * Deletes the cached configs of every network except {@code keep}. At startup libzt rejoins each
+     * network it has a config for, even one deleted since. If that network's subnet overlaps the
+     * configured one's, traffic for the server can go into it, and connecting times out.
+     */
+    private static void forgetOtherNetworks(Path networksDir, long keep) {
+        if (!Files.isDirectory(networksDir)) return;
+        String keepFile = String.format("%016x.conf", keep);
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(networksDir)) {
+            for (Path f : files) {
+                String name = f.getFileName().toString().toLowerCase(Locale.ROOT);
+                if (!name.matches("[0-9a-f]{16}\\.conf") || name.equals(keepFile)) continue;
+                try {
+                    Files.delete(f);
+                    LOG.info("ZTLink: left old network {}", name.substring(0, 16));
+                } catch (IOException e) {
+                    LOG.warn("ZTLink: could not delete {}; connecting may time out", f, e);
+                }
+            }
+        } catch (IOException | DirectoryIteratorException e) {
+            LOG.warn("ZTLink: could not list {}", networksDir, e);
+        }
     }
 
     private void onEvent(long id, int code) {

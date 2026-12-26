@@ -1,0 +1,49 @@
+--- a/src/Controls.cpp
++++ b/src/Controls.cpp
+@@ -567,6 +567,9 @@
+     // Start callback thread
+     int res = ZTS_ERR_OK;
+     if (zts_events->hasCallback()) {
++        // ZTLink patch: set the flag before the thread exists, not after. Events::run() returns
++        // as soon as it finds the flag clear, and then no event is ever delivered.
++        zts_events->setState(ZTS_STATE_CALLBACKS_RUNNING);
+ #if defined(__WINDOWS__)
+         HANDLE callbackThread = CreateThread(NULL, 0, cbRun, NULL, 0, NULL);
+         // TODO: Check success
+@@ -581,7 +584,6 @@
+             zts_events->clrState(ZTS_STATE_CALLBACKS_RUNNING);
+             zts_events->clrCallback();
+         }
+-        zts_events->setState(ZTS_STATE_CALLBACKS_RUNNING);
+     }
+     // Start ZeroTier service
+ #if defined(__WINDOWS__)
+--- a/src/Events.cpp
++++ b/src/Events.cpp
+@@ -67,6 +67,10 @@
+ 
+ // Lock to guard access to callback function pointers.
+ Mutex events_m;
++
++// ZTLink patch: lock to guard changes to service_state. Several threads change it while the node
++// starts (e.g. lwIP's sets ZTS_STATE_STACK_RUNNING), and an unguarded change can undo another.
++Mutex state_m;
+ 
+ #ifdef ZTS_ENABLE_PINVOKE
+ void (*_userEventCallback)(void*);
+@@ -262,6 +266,7 @@
+ 
+ void Events::setState(uint8_t newFlags)
+ {
++    Mutex::Lock _l(state_m);
+     if ((newFlags ^ service_state) & ZTS_STATE_NET_SERVICE_RUNNING) {
+         return;   // No effect. Not allowed to set this flag manually
+     }
+@@ -277,6 +282,7 @@
+ 
+ void Events::clrState(uint8_t newFlags)
+ {
++    Mutex::Lock _l(state_m);
+     if (newFlags & ZTS_STATE_NET_SERVICE_RUNNING) {
+         return;   // No effect. Not allowed to set this flag manually
+     }
